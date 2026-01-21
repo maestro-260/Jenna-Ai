@@ -7,9 +7,9 @@ import sqlite3
 import logging
 import numpy as np
 from typing import List, Dict, Optional, AsyncGenerator, Tuple
-from aiosqlite import Pool
 from core.memory.vector_store import VectorMemory
 from utils.model_switcher import ModelSwitcher
+from contextlib import asynccontextmanager
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -37,8 +37,7 @@ class ContextDatabase:
 
     def __init__(self):
         self.db_path = "memory/context.db"
-        self._init_db()
-        self.pool: Optional[Pool] = None
+        # self.pool: Optional[Pool] = None # Removed unsupported Pool
         self.duck_conn = duckdb.connect()
         self.memory = VectorMemory()
         self._init_lock = asyncio.Lock()
@@ -48,21 +47,15 @@ class ContextDatabase:
         asyncio.create_task(self._initialize())
 
     async def _initialize(self):
-        """Async initialization with connection pooling."""
+        """Async initialization (Pooling removed as it is not supported by aiosqlite)."""
         async with self._init_lock:
-            if not self.pool:
-                self.pool = await aiosqlite.create_pool(
-                    self.db_path,
-                    timeout=30,
-                    pool_size=self.pool_size,
-                    check_same_thread=False
-                )
-                await self._init_db()
-                asyncio.create_task(self._maintenance_loop())
+            # Removed pool initialization
+            await self._init_db_async()
+            asyncio.create_task(self._maintenance_loop())
 
-    def _init_db(self):
-        with sqlite3.connect(self.db_path) as conn:
-            conn.execute("""
+    async def _init_db_async(self):
+        async with self.get_connection() as conn:
+            await conn.execute("""
                 CREATE TABLE IF NOT EXISTS interactions (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     session_id TEXT,
@@ -72,16 +65,18 @@ class ContextDatabase:
                     intent TEXT,
                     emotion TEXT,
                     user_feedback TEXT,
-                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+                    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    content TEXT,
+                    embedding BLOB
                 )
             """)
-            conn.execute("""
+            await conn.execute("""
                 CREATE TABLE IF NOT EXISTS user_sessions (
                     session_id TEXT PRIMARY KEY,
                     user_id TEXT
                 )
             """)
-            conn.execute("""
+            await conn.execute("""
                 CREATE TABLE IF NOT EXISTS interaction_patterns (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     user_id TEXT,
@@ -90,6 +85,8 @@ class ContextDatabase:
                     entities TEXT
                 )
             """)
+            await conn.commit()
+
 
     async def _optimize_query(self, query: str) -> str:
         """Cache and optimize frequent queries."""
@@ -114,11 +111,12 @@ class ContextDatabase:
         async with self.get_connection() as conn:
             return await conn.execute_fetchall(query, (session_id, limit))
 
+    @asynccontextmanager
     async def get_connection(
         self
     ) -> AsyncGenerator[aiosqlite.Connection, None]:
-        """Get managed database connection from pool."""
-        async with self.pool.acquire() as conn:
+        """Get a managed database connection."""
+        async with aiosqlite.connect(self.db_path) as conn:
             try:
                 yield conn
             except Exception as e:
@@ -241,9 +239,12 @@ class ContextDatabase:
     async def fetch_habits_fast(self, user_id: str) -> List[Dict]:
         """High-performance habit analysis using DuckDB."""
         try:
-            self.duck_conn.execute(
-                f"ATTACH '{self.db_path}' AS sqlite_db (TYPE SQLITE)"
-            )
+            # Check if already attached to avoid BinderException
+            try:
+                await asyncio.to_thread(self.duck_conn.execute, f"ATTACH '{self.db_path}' AS sqlite_db (TYPE SQLITE)")
+            except duckdb.BinderException:
+                pass  # Already attached
+
             query = """
                 SELECT intent, timestamp, entities, COUNT(*) as frequency
                 FROM sqlite_db.interaction_patterns
@@ -252,7 +253,8 @@ class ContextDatabase:
                 ORDER BY frequency DESC
                 LIMIT 50
             """
-            records = self.duck_conn.execute(query, (user_id,)).fetchall()
+            # Run blocking DuckDB query in a separate thread
+            records = await asyncio.to_thread(lambda: self.duck_conn.execute(query, (user_id,)).fetchall())
             return [{
                 "intent": row[0],
                 "timestamp": row[1],
@@ -314,8 +316,8 @@ class ContextDatabase:
 
     async def close(self):
         """Clean shutdown procedure."""
-        if self.pool:
-            await self.pool.close()
+        # if self.pool:
+        #    await self.pool.close()
         self.duck_conn.close()
         logger.info("Database connections closed cleanly")
 
