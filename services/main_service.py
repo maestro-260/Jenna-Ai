@@ -80,20 +80,6 @@ class JENNA:
         logger.info("JENNA AI core initialized, preparing for activation")
         print(" JENNA AI Activated! Ready for commands.")
 
-    def _verify_configs(self):
-        required_files = [
-            # configs are now validated and loaded via config_loader
-            # Example usage: get_config("model.yaml")
-            "model.yaml",
-            "constraints.yaml",
-            "personality.yaml",
-            "workflows.yaml",
-            "api_urls.yaml"
-        ]
-        for file in required_files:
-            if not os.path.exists(file):
-                raise FileNotFoundError(f"Missing required config: {file}")
-
     async def verify_dependencies(self):
         """Verify all required dependencies"""
         try:
@@ -284,7 +270,7 @@ class JENNA:
             preload_response = await self.reasoner.preload_model()
             
             # Load emotion model
-            emotion_status = await self.emotion.initialize()
+            emotion_status = await self.emotion_analyzer.initialize()
             
             # Load additional models as needed
             await self.intent_classifier.load_model()
@@ -319,6 +305,27 @@ class JENNA:
             logger.info("Finetuning scheduler cancelled")
         except Exception as e:
             logger.error(f"Error in finetuning scheduler: {e}")
+
+    async def _should_finetune(self) -> bool:
+        """Check if there is enough data to warrant finetuning."""
+        # TODO: Implement logic to check data volume/quality
+        return False
+
+    async def _perform_finetuning(self):
+        """Execute the self-finetuning process."""
+        # TODO: Implement finetuning logic using self.learner or self_repair
+        logger.info("Perform finetuning stub called")
+        pass
+
+    async def _handle_output(self, output_data: Dict):
+        """Handle system output (speech, text, etc)."""
+        text = output_data.get("text", "")
+        emotion = output_data.get("emotion", "neutral")
+
+        if text:
+            await self.audio.speak_text(text, emotion)
+
+        logger.info(f"Output handled: {text[:50]}...")
 
     async def _check_proactive_suggestions(self):
         """Check if it's appropriate to offer a proactive suggestion."""
@@ -398,7 +405,7 @@ class JENNA:
 
     async def _on_wake_word_detected(self, detected_text: str):
         """Handle wake word detection by starting a conversation."""
-        self.logger.info(f"Wake word detected: {detected_text}")
+        logger.info(f"Wake word detected: {detected_text}")
         
         try:
             # Record audio for the user's command
@@ -409,7 +416,7 @@ class JENNA:
             transcription = await self.audio.transcribe(audio_data)
             if transcription and "text" in transcription:
                 text = transcription["text"]
-                self.logger.info(f"Transcribed: {text}")
+                logger.info(f"Transcribed: {text}")
                 
                 # Process the command and get a response
                 response = await self._handle_interaction({
@@ -420,7 +427,7 @@ class JENNA:
                 # Speak the response
                 await self.audio.speak_text(response["text"], response.get("emotion", "neutral"))
         except Exception as e:
-            self.logger.error(f"Error processing wake word interaction: {e}")
+            logger.error(f"Error processing wake word interaction: {e}")
             await self.audio.speak_text("I'm sorry, I couldn't process that request.")
 
     async def _handle_interaction(self, input_data: Dict) -> Dict:
